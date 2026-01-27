@@ -9,6 +9,11 @@ repositories {
     mavenCentral()
 
     maven {
+        name = 'papermc-repo'
+        url = 'https://repo.papermc.io/repository/maven-public/'
+    }
+
+    maven {
         name = 'spigotmc-repo'
         url = 'https://hub.spigotmc.org/nexus/content/repositories/snapshots/'
     }
@@ -18,7 +23,6 @@ repositories {
         url = 'https://oss.sonatype.org/content/groups/public/'
     }
 
-    // ДОБАВЬ ЭТО - репозиторий JitPack для VaultAPI
     maven {
         name = 'jitpack'
         url = 'https://jitpack.io'
@@ -26,7 +30,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly 'org.spigotmc:spigot-api:1.21-R0.1-SNAPSHOT'
+    compileOnly 'io.papermc.paper:paper-api:1.20.4-R0.1-SNAPSHOT'
 
     compileOnly 'com.github.MilkBowl:VaultAPI:1.7.1'
 }
