@@ -1,0 +1,32 @@
+name: TushpEnchants
+version: '3.0'
+main: com.example.tushpEnchants.TushpEnchants
+api-version: '1.21'
+author: Byfronov
+description: Кастомные зачарования для сервера
+website: https://example.com
+
+commands:
+  tenchant:
+    description: Выдать зачарованную книгу или зачаровать предмет
+    usage: /tenchant <book|item> <зачарование> [уровень]
+    permission: tenchant.use
+    aliases: [te, tench]
+
+permissions:
+  tenchant.use:
+    description: Базовое разрешение на использование команд
+    default: op
+  tenchant.book:
+    description: Разрешение на создание зачарованных книг
+    default: op
+  tenchant.item:
+    description: Разрешение на зачарование предметов
+    default: op
+  tenchant.*:
+    description: Все разрешения плагина
+    default: op
+    children:
+      tenchant.use: true
+      tenchant.book: true
+      tenchant.item: true
