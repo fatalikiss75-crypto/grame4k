@@ -1,32 +1,20 @@
-name: TushpEnchants
-version: '3.0'
-main: com.example.tushpEnchants.TushpEnchants
+name: BirjaHW
+version: '1.0'
+main: com.example.birjaHW.BirjaHW
 api-version: '1.21'
 author: Byfronov
-description: Кастомные зачарования для сервера
-website: https://example.com
+description: Плагин на биржу праймов
+depend: [Vault]
 
 commands:
-  tenchant:
-    description: Выдать зачарованную книгу или зачаровать предмет
-    usage: /tenchant <book|item> <зачарование> [уровень]
-    permission: tenchant.use
-    aliases: [te, tench]
+  birja:
+    description: Главная команда биржи
+    aliases: [exchange]
+  praims:
+    description: Управление балансом праймов
+    permission: birja.admin
 
 permissions:
-  tenchant.use:
-    description: Базовое разрешение на использование команд
+  birja.admin:
+    description: Админские права на биржу
     default: op
-  tenchant.book:
-    description: Разрешение на создание зачарованных книг
-    default: op
-  tenchant.item:
-    description: Разрешение на зачарование предметов
-    default: op
-  tenchant.*:
-    description: Все разрешения плагина
-    default: op
-    children:
-      tenchant.use: true
-      tenchant.book: true
-      tenchant.item: true
