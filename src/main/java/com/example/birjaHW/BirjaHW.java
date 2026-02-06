@@ -17,6 +17,9 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.RegisteredServiceProvider;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.OfflinePlayer;
+import org.bukkit.NamespacedKey;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.ChatColor;
@@ -33,6 +36,19 @@ public final class BirjaHW extends JavaPlugin implements CommandExecutor, Listen
     private FileConfiguration ordersConfig;
     private Map<UUID, Order> activeOrders = new HashMap<>();
     private Map<UUID, String> menuType = new HashMap<>();
+    private ItemStack customOrderItem = null;
+    private Map<UUID, PurchaseSession> purchaseSessions = new HashMap<>();
+    private NamespacedKey orderKey;
+
+    private static class PurchaseSession {
+        UUID orderId;
+        double amount;
+
+        PurchaseSession(UUID orderId, double amount) {
+            this.orderId = orderId;
+            this.amount = amount;
+        }
+    }
 
     @Override
     public void onEnable() {
@@ -45,6 +61,8 @@ public final class BirjaHW extends JavaPlugin implements CommandExecutor, Listen
         saveDefaultConfig();
         setupOrdersFile();
         loadOrders();
+        loadCustomItem();
+        orderKey = new NamespacedKey(this, "order_id");
 
         getCommand("birja").setExecutor(this);
         getCommand("praims").setExecutor(new AdminCommands(this));
@@ -52,24 +70,18 @@ public final class BirjaHW extends JavaPlugin implements CommandExecutor, Listen
         getServer().getPluginManager().registerEvents(this, this);
         startAutoRefresh();
 
-        getLogger().info("Биржа Праймов успешно загружена с Vault!");
-        getLogger().info("Загружено заявок: " + activeOrders.size());
+        getLogger().info("Биржа Праймов успешно загружена!");
     }
 
     @Override
     public void onDisable() {
         saveOrders();
-        getLogger().info("Биржа Праймов выключена!");
     }
 
     private boolean setupEconomy() {
-        if (getServer().getPluginManager().getPlugin("Vault") == null) {
-            return false;
-        }
+        if (getServer().getPluginManager().getPlugin("Vault") == null) return false;
         RegisteredServiceProvider<Economy> rsp = getServer().getServicesManager().getRegistration(Economy.class);
-        if (rsp == null) {
-            return false;
-        }
+        if (rsp == null) return false;
         economy = rsp.getProvider();
         return economy != null;
     }
@@ -77,11 +89,7 @@ public final class BirjaHW extends JavaPlugin implements CommandExecutor, Listen
     private void setupOrdersFile() {
         ordersFile = new File(getDataFolder(), "orders.yml");
         if (!ordersFile.exists()) {
-            try {
-                ordersFile.createNewFile();
-            } catch (IOException e) {
-                e.printStackTrace();
-            }
+            try { ordersFile.createNewFile(); } catch (IOException e) { e.printStackTrace(); }
         }
         ordersConfig = YamlConfiguration.loadConfiguration(ordersFile);
     }
@@ -97,12 +105,8 @@ public final class BirjaHW extends JavaPlugin implements CommandExecutor, Listen
                     double amount = ordersConfig.getDouble(path + ".amount");
                     double rate = ordersConfig.getDouble(path + ".rate");
                     long timestamp = ordersConfig.getLong(path + ".timestamp", System.currentTimeMillis());
-
-                    Order order = new Order(owner, type, amount, rate, timestamp);
-                    activeOrders.put(UUID.fromString(key), order);
-                } catch (Exception e) {
-                    getLogger().warning("Ошибка загрузки заявки: " + key);
-                }
+                    activeOrders.put(UUID.fromString(key), new Order(owner, type, amount, rate, timestamp));
+                } catch (Exception e) { getLogger().warning("Ошибка загрузки заявки: " + key); }
             }
         }
     }
@@ -118,11 +122,7 @@ public final class BirjaHW extends JavaPlugin implements CommandExecutor, Listen
             ordersConfig.set(path + ".rate", order.rate);
             ordersConfig.set(path + ".timestamp", order.timestamp);
         }
-        try {
-            ordersConfig.save(ordersFile);
-        } catch (IOException e) {
-            e.printStackTrace();
-        }
+        try { ordersConfig.save(ordersFile); } catch (IOException e) { e.printStackTrace(); }
     }
 
     private void startAutoRefresh() {
@@ -130,32 +130,48 @@ public final class BirjaHW extends JavaPlugin implements CommandExecutor, Listen
             @Override
             public void run() {
                 for (Player player : Bukkit.getOnlinePlayers()) {
-                    if (menuType.containsKey(player.getUniqueId())) {
-                        String menu = menuType.get(player.getUniqueId());
-                        if ("MAIN".equals(menu)) {
-                            refreshMainMenu(player);
-                        }
-                    }
+                    if ("MAIN".equals(menuType.get(player.getUniqueId()))) refreshMainMenu(player);
                 }
             }
         }.runTaskTimer(this, 40L, 40L);
     }
 
+    private void loadCustomItem() {
+        if (getConfig().contains("custom-order-item")) {
+            customOrderItem = getConfig().getItemStack("custom-order-item");
+        }
+    }
+
+    private void saveCustomItem() {
+        getConfig().set("custom-order-item", customOrderItem);
+        saveConfig();
+    }
+
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        if (!(sender instanceof Player)) {
-            sender.sendMessage("§cЭта команда только для игроков!");
+        if (!(sender instanceof Player player)) {
+            sender.sendMessage("§cТолько для игроков!");
             return true;
         }
-
-        Player player = (Player) sender;
-
-        if (args.length > 0 && args[0].equalsIgnoreCase("reload") && player.hasPermission("birja.admin")) {
-            loadOrders();
-            player.sendMessage("§a✓ Биржа перезагружена! Заявок: " + activeOrders.size());
-            return true;
+        if (args.length > 0) {
+            if (args[0].equalsIgnoreCase("reload") && player.hasPermission("birja.admin")) {
+                loadOrders();
+                player.sendMessage("§a✓ Перезагружено!");
+                return true;
+            }
+            if (args[0].equalsIgnoreCase("sethead") && player.hasPermission("birja.admin")) {
+                ItemStack item = player.getInventory().getItemInMainHand();
+                if (item.getType() == Material.AIR) {
+                    player.sendMessage("§cВозьмите предмет в руку!");
+                    return true;
+                }
+                customOrderItem = item.clone();
+                customOrderItem.setAmount(1);
+                saveCustomItem();
+                player.sendMessage("§a✓ Предмет установлен!");
+                return true;
+            }
         }
-
         openMainMenu(player);
         return true;
     }
@@ -168,778 +184,335 @@ public final class BirjaHW extends JavaPlugin implements CommandExecutor, Listen
     }
 
     private void refreshMainMenu(Player player) {
-        if (player.getOpenInventory() != null && player.getOpenInventory().getTopInventory().getSize() == 54) {
-            Inventory inv = player.getOpenInventory().getTopInventory();
-            fillMainMenu(inv, player);
+        if (player.getOpenInventory().getTopInventory().getSize() == 54) {
+            fillMainMenu(player.getOpenInventory().getTopInventory(), player);
         }
     }
 
     private void fillMainMenu(Inventory inv, Player player) {
         fillOrdersDisplay(inv, player);
-
-        for (int i = 36; i < 45; i++) {
-            inv.setItem(i, createItem(Material.BROWN_STAINED_GLASS_PANE, " "));
-        }
+        for (int i = 36; i < 45; i++) inv.setItem(i, createItem(Material.ORANGE_STAINED_GLASS_PANE, " "));
 
         double praims = getPraims(player);
         double money = economy.getBalance(player);
         double rate = calculateRate();
 
-        inv.setItem(45, createItem(Material.ENDER_CHEST, "§e§lМои заявки",
-                "§7Активных заявок: §e" + getPlayerOrdersCount(player),
-                "",
-                "§eНажмите для управления"));
-
-        inv.setItem(46, createItem(Material.BLUE_STAINED_GLASS_PANE, " "));
-        inv.setItem(47, createItem(Material.BLUE_STAINED_GLASS_PANE, " "));
-
-        inv.setItem(48, createItem(Material.WRITABLE_BOOK, "§a§lПродать праймы",
-                "§7Создать заявку на продажу",
-                "§7Обменять праймы на монетки",
-                "",
-                "§7Ваш баланс праймов: §e" + formatNumber(praims),
-                "",
-                "§aНажмите для создания"));
-
-        inv.setItem(49, createItem(Material.NETHER_STAR, "§6§lТекущий курс",
-                "§e" + formatNumber(rate) + " монеток §7= §a1 прайм",
-                "",
-                "§7Базовый курс: §f" + formatNumber(getConfig().getDouble("base-rate")) + " монеток",
-                "§7Заявок на продажу: §a" + getOrdersByType(OrderType.SELL),
-                "§7Заявок на покупку: §b" + getOrdersByType(OrderType.BUY)));
-
-        inv.setItem(50, createItem(Material.ENCHANTED_BOOK, "§b§lКупить праймы",
-                "§7Создать заявку на покупку",
-                "§7Обменять монетки на праймы",
-                "",
-                "§7Ваш баланс монеток: §b" + formatNumber(money),
-                "",
-                "§bНажмите для создания"));
-
-        inv.setItem(51, createItem(Material.BLUE_STAINED_GLASS_PANE, " "));
-        inv.setItem(52, createItem(Material.BLUE_STAINED_GLASS_PANE, " "));
-
-        inv.setItem(53, createItem(Material.BARRIER, "§c§lЗакрыть",
-                "§7Выйти из биржи"));
+        inv.setItem(45, createItem(Material.ENDER_CHEST, "§e§lМои заявки", "§7Активных заявок: §e" + getPlayerOrdersCount(player), "", "§eНажмите для управления"));
+        inv.setItem(46, createItem(Material.GRAY_STAINED_GLASS_PANE, " "));
+        inv.setItem(47, createItem(Material.GRAY_STAINED_GLASS_PANE, " "));
+        inv.setItem(48, createItem(Material.GOLD_BLOCK, "§a§lПродать праймы", "§7Создать заявку на продажу", "§7Баланс: §e" + formatNumber(praims), "", "§aНажмите для создания"));
+        inv.setItem(49, createItem(Material.NETHER_STAR, "§6§lТекущий курс", "§e" + formatNumber(rate) + " монеток §7= §a1 прайм", "", "§7Базовый: §f" + formatNumber(getConfig().getDouble("base-rate"))));
+        inv.setItem(50, createItem(Material.DIAMOND_BLOCK, "§b§lКупить праймы", "§7Создать заявку на покупку", "§7Баланс: §b" + formatNumber(money), "", "§bНажмите для создания"));
+        inv.setItem(51, createItem(Material.GRAY_STAINED_GLASS_PANE, " "));
+        inv.setItem(52, createItem(Material.GRAY_STAINED_GLASS_PANE, " "));
+        inv.setItem(53, createItem(Material.BARRIER, "§c§lЗакрыть"));
     }
 
     private void fillOrdersDisplay(Inventory inv, Player player) {
-        for (int i = 0; i < 36; i++) {
-            inv.setItem(i, null);
-        }
-
+        for (int i = 0; i < 36; i++) inv.setItem(i, null);
         List<Map.Entry<UUID, Order>> orders = activeOrders.entrySet().stream()
                 .sorted((a, b) -> Long.compare(b.getValue().timestamp, a.getValue().timestamp))
-                .limit(36)
-                .collect(Collectors.toList());
+                .limit(36).collect(Collectors.toList());
 
         int slot = 0;
         for (Map.Entry<UUID, Order> entry : orders) {
-            if (slot >= 36) break;
-
             Order order = entry.getValue();
-            Player owner = Bukkit.getPlayer(order.owner);
-            String ownerName = owner != null ? owner.getName() : "§7Неизвестно";
             boolean isMyOrder = order.owner.equals(player.getUniqueId());
-
-            Material material = isMyOrder ? Material.ENCHANTED_GOLDEN_APPLE :
-                    (order.type == OrderType.SELL ? Material.WRITABLE_BOOK : Material.ENCHANTED_BOOK);
-
-            // ИСПРАВЛЕНО: amount теперь всегда количество праймов
-            double exchangeAmount = order.amount * order.rate; // монетки за праймы
-
+            ItemStack item = isMyOrder ? new ItemStack(Material.ENCHANTED_GOLDEN_APPLE) : (customOrderItem != null ? customOrderItem.clone() : new ItemStack(order.type == OrderType.SELL ? Material.WRITABLE_BOOK : Material.ENCHANTED_BOOK));
+            ItemMeta meta = item.getItemMeta();
+            meta.setDisplayName((order.type == OrderType.SELL ? "§a§l" : "§b§l") + "Заявка #" + (slot + 1));
             List<String> lore = new ArrayList<>();
-            lore.add("§7Игрок: " + (isMyOrder ? "§6" : "§f") + ownerName);
+            lore.add("§7Игрок: " + (isMyOrder ? "§6" : "§f") + (Bukkit.getPlayer(order.owner) != null ? Bukkit.getPlayer(order.owner).getName() : "§7Offline"));
             lore.add("§7Тип: " + (order.type == OrderType.SELL ? "§aПродажа" : "§bПокупка"));
             lore.add("");
-
-            if (order.type == OrderType.SELL) {
-                lore.add("§7Продаёт: §a" + formatNumber(order.amount) + " праймов");
-                lore.add("§7Получит: §b" + formatNumber(exchangeAmount) + " монеток");
-            } else {
-                lore.add("§7Покупает: §a" + formatNumber(order.amount) + " праймов");
-                lore.add("§7Платит: §b" + formatNumber(exchangeAmount) + " монеток");
-            }
-
+            lore.add((order.type == OrderType.SELL ? "§7Продаёт: §a" : "§7Покупает: §a") + formatNumber(order.amount) + " праймов");
+            lore.add((order.type == OrderType.SELL ? "§7Получит: §b" : "§7Платит: §b") + formatNumber(order.amount * order.rate) + " монеток");
             lore.add("");
-            lore.add("§7Курс: §e" + formatNumber(order.rate) + " монеток §7= §a1 прайм");
-
-            if (isMyOrder) {
-                lore.add("");
-                lore.add("§e§lЭто ваша заявка!");
-            } else {
-                lore.add("");
-                lore.add("§b§lНажмите чтобы купить");
-            }
-
-            ItemStack item = createItem(material,
-                    (order.type == OrderType.SELL ? "§a§l" : "§b§l") + "Заявка #" + (slot + 1),
-                    lore.toArray(new String[0]));
-
-            int amount = 1;
-            if (order.amount >= 1000000000) {
-                amount = Math.min(64, (int)(order.amount / 1000000000));
-            } else if (order.amount >= 10000000) {
-                amount = Math.min(64, (int)(order.amount / 10000000));
-            } else if (order.amount >= 1000000) {
-                amount = Math.min(64, (int)(order.amount / 1000000));
-            }
-            item.setAmount(Math.max(1, amount));
-
+            lore.add("§7Курс: §e" + formatNumber(order.rate) + " монеток за 1");
+            lore.add("");
+            lore.add(isMyOrder ? "§e§lЭто ваша заявка!" : "§b§lНажмите для сделки");
+            meta.setLore(lore);
+            meta.getPersistentDataContainer().set(orderKey, PersistentDataType.STRING, entry.getKey().toString());
+            item.setItemMeta(meta);
+            item.setAmount(Math.max(1, (int)Math.min(64, order.amount / 100))); // Scaled for visibility
             inv.setItem(slot++, item);
         }
-
-        for (int i = slot; i < 36; i++) {
-            inv.setItem(i, createItem(Material.GRAY_STAINED_GLASS_PANE, " "));
-        }
+        for (int i = slot; i < 36; i++) inv.setItem(i, createItem(Material.GRAY_STAINED_GLASS_PANE, " "));
     }
 
     private void openPurchaseMenu(Player player) {
-        Inventory inv = Bukkit.createInventory(null, 27, "§b§lПокупка праймов");
-
-        double balance = economy.getBalance(player);
+        Inventory inv = Bukkit.createInventory(null, 45, "§b§lПокупка праймов");
+        for (int i = 0; i < 45; i++) inv.setItem(i, createItem(Material.CYAN_STAINED_GLASS_PANE, " "));
+        for (int i = 0; i < 9; i++) inv.setItem(i, createItem(Material.BLUE_STAINED_GLASS_PANE, " "));
+        for (int i = 36; i < 45; i++) inv.setItem(i, createItem(Material.BLUE_STAINED_GLASS_PANE, " "));
         double rate = calculateRate();
-
-        for (int i = 0; i < 27; i++) {
-            inv.setItem(i, createItem(Material.CYAN_STAINED_GLASS_PANE, " "));
-        }
-
-        double[] praimsAmounts = {1, 5, 10, 50, 100, 500};
-        int[] slots = {10, 11, 12, 14, 15, 16};
-
-        for (int i = 0; i < praimsAmounts.length; i++) {
-            inv.setItem(slots[i], createBuyAmountItem(praimsAmounts[i], rate, balance));
-        }
-
-        inv.setItem(13, createItem(Material.LIME_STAINED_GLASS_PANE, " "));
-
-        inv.setItem(4, createItem(Material.GOLD_INGOT, "§6§lВаш баланс",
-                "§7Монетки: §b" + formatNumber(balance),
-                "",
-                "§7Текущий курс:",
-                "§e" + formatNumber(rate) + " монеток §7= §a1 прайм"));
-
-        inv.setItem(22, createItem(Material.ARROW, "§e§lНазад", "§7Вернуться в главное меню"));
-
+        double[] amounts = {1, 5, 10, 50, 100, 500};
+        int[] slots = {19, 20, 21, 23, 24, 25};
+        for (int i = 0; i < amounts.length; i++) inv.setItem(slots[i], createBuyAmountItem(amounts[i], rate, economy.getBalance(player)));
+        inv.setItem(22, createItem(Material.NETHER_STAR, "§6§lКурс", "§e" + formatNumber(rate)));
+        inv.setItem(40, createItem(Material.ARROW, "§c§lНазад"));
         menuType.put(player.getUniqueId(), "BUY");
         player.openInventory(inv);
     }
 
     private void openSellMenu(Player player) {
-        Inventory inv = Bukkit.createInventory(null, 27, "§a§lПродажа праймов");
-
-        double balance = getPraims(player);
+        Inventory inv = Bukkit.createInventory(null, 45, "§a§lПродажа праймов");
+        for (int i = 0; i < 45; i++) inv.setItem(i, createItem(Material.LIME_STAINED_GLASS_PANE, " "));
+        for (int i = 0; i < 9; i++) inv.setItem(i, createItem(Material.GREEN_STAINED_GLASS_PANE, " "));
+        for (int i = 36; i < 45; i++) inv.setItem(i, createItem(Material.GREEN_STAINED_GLASS_PANE, " "));
         double rate = calculateRate();
-
-        for (int i = 0; i < 27; i++) {
-            inv.setItem(i, createItem(Material.LIME_STAINED_GLASS_PANE, " "));
-        }
-
-        double[] praimsAmounts = {1, 5, 10, 50, 100, 500};
-        int[] slots = {10, 11, 12, 14, 15, 16};
-
-        for (int i = 0; i < praimsAmounts.length; i++) {
-            inv.setItem(slots[i], createSellAmountItem(praimsAmounts[i], rate, balance));
-        }
-
-        inv.setItem(13, createItem(Material.LIME_STAINED_GLASS_PANE, " "));
-
-        inv.setItem(4, createItem(Material.GOLD_NUGGET, "§6§lВаш баланс",
-                "§7Праймы: §a" + formatNumber(balance),
-                "",
-                "§7Текущий курс:",
-                "§e" + formatNumber(rate) + " монеток §7= §a1 прайм"));
-
-        inv.setItem(22, createItem(Material.ARROW, "§e§lНазад", "§7Вернуться в главное меню"));
-
+        double[] amounts = {1, 5, 10, 50, 100, 500};
+        int[] slots = {19, 20, 21, 23, 24, 25};
+        for (int i = 0; i < amounts.length; i++) inv.setItem(slots[i], createSellAmountItem(amounts[i], rate, getPraims(player)));
+        inv.setItem(22, createItem(Material.NETHER_STAR, "§6§lКурс", "§e" + formatNumber(rate)));
+        inv.setItem(40, createItem(Material.ARROW, "§c§lНазад"));
         menuType.put(player.getUniqueId(), "SELL");
         player.openInventory(inv);
     }
 
     private void openMyOrdersMenu(Player player) {
-        Inventory inv = Bukkit.createInventory(null, 27, "§e§lМои заявки");
-
-        for (int i = 0; i < 27; i++) {
-            inv.setItem(i, createItem(Material.GRAY_STAINED_GLASS_PANE, " "));
+        Inventory inv = Bukkit.createInventory(null, 36, "§e§lМои заявки");
+        for (int i = 0; i < 36; i++) inv.setItem(i, createItem(Material.GRAY_STAINED_GLASS_PANE, " "));
+        for (int i = 0; i < 9; i++) inv.setItem(i, createItem(Material.ORANGE_STAINED_GLASS_PANE, " "));
+        for (int i = 27; i < 36; i++) inv.setItem(i, createItem(Material.ORANGE_STAINED_GLASS_PANE, " "));
+        List<Map.Entry<UUID, Order>> mine = activeOrders.entrySet().stream().filter(e -> e.getValue().owner.equals(player.getUniqueId())).collect(Collectors.toList());
+        int slot = 10;
+        for (Map.Entry<UUID, Order> entry : mine) {
+            if (slot >= 17 && slot < 19) slot = 19;
+            if (slot >= 26) break;
+            Order o = entry.getValue();
+            ItemStack item = customOrderItem != null ? customOrderItem.clone() : new ItemStack(o.type == OrderType.SELL ? Material.WRITABLE_BOOK : Material.ENCHANTED_BOOK);
+            ItemMeta m = item.getItemMeta();
+            m.setDisplayName(o.type == OrderType.SELL ? "§a§lПродажа" : "§b§lПокупка");
+            m.setLore(Arrays.asList("§7Кол-во: §e" + formatNumber(o.amount), "§7Курс: §e" + formatNumber(o.rate), "", "§c§lКлик для отмены"));
+            item.setItemMeta(m);
+            inv.setItem(slot++, item);
         }
-
-        List<Map.Entry<UUID, Order>> playerOrders = activeOrders.entrySet().stream()
-                .filter(entry -> entry.getValue().owner.equals(player.getUniqueId()))
-                .collect(Collectors.toList());
-
-        if (playerOrders.isEmpty()) {
-            inv.setItem(13, createItem(Material.BARRIER, "§c§lНет активных заявок",
-                    "§7У вас пока нет заявок на бирже",
-                    "",
-                    "§7Создайте заявку через главное меню"));
-        } else {
-            int slot = 10;
-            for (Map.Entry<UUID, Order> entry : playerOrders) {
-                if (slot >= 17) break;
-
-                Order order = entry.getValue();
-                // ИСПРАВЛЕНО: amount = праймы, exchangeAmount = монетки
-                double exchangeAmount = order.amount * order.rate;
-
-                Material mat = order.type == OrderType.SELL ? Material.WRITABLE_BOOK : Material.ENCHANTED_BOOK;
-
-                ItemStack item = createItem(mat,
-                        (order.type == OrderType.SELL ? "§a§lПродажа праймов" : "§b§lПокупка праймов"),
-                        order.type == OrderType.SELL ?
-                                "§7Продаю: §a" + formatNumber(order.amount) + " праймов" :
-                                "§7Покупаю: §a" + formatNumber(order.amount) + " праймов",
-                        order.type == OrderType.SELL ?
-                                "§7Получу: §b" + formatNumber(exchangeAmount) + " монеток" :
-                                "§7Плачу: §b" + formatNumber(exchangeAmount) + " монеток",
-                        "",
-                        "§7Курс: §e" + formatNumber(order.rate) + " монеток за 1 прайм",
-                        "",
-                        "§c§lЛКМ §7- Отменить заявку");
-
-                inv.setItem(slot, item);
-                slot++;
-            }
-        }
-
-        inv.setItem(22, createItem(Material.ARROW, "§e§lНазад", "§7Вернуться в главное меню"));
-
+        inv.setItem(31, createItem(Material.ARROW, "§c§lНазад"));
         menuType.put(player.getUniqueId(), "MY_ORDERS");
         player.openInventory(inv);
     }
 
     @EventHandler
     public void onInventoryClick(InventoryClickEvent e) {
-        if (!(e.getWhoClicked() instanceof Player)) return;
-
-        Player player = (Player) e.getWhoClicked();
-
-        if (e.getView() == null || e.getView().getTitle() == null) return;
-
+        if (!(e.getWhoClicked() instanceof Player player)) return;
         String title = ChatColor.stripColor(e.getView().getTitle());
-
-        // ❗ ЛОВИМ ТОЛЬКО НАШИ МЕНЮ
-        if (!title.equalsIgnoreCase("КУПИТЬ ПРАЙМЫ")
-                && !title.equalsIgnoreCase("ПРОДАТЬ ПРАЙМЫ")
-                && !title.equalsIgnoreCase("БИРЖА ПРАЙМОВ")
-                && !title.equalsIgnoreCase("МОИ ЗАЯВКИ")) {
-            return;
-        }
-
-        // 🔒 ПОЛНЫЙ БЛОК
+        if (!title.contains("ПРАЙМ") && !title.contains("БИРЖА") && !title.contains("ЗАЯВК") && !title.contains("СДЕЛКИ")) return;
         e.setCancelled(true);
-
-        // ❌ Клики по инвентарю игрока — в игнор
-        if (e.getClickedInventory() == null) return;
-        if (e.getClickedInventory().equals(player.getInventory())) return;
-
+        if (e.getClickedInventory() == null || e.getClickedInventory().equals(player.getInventory())) return;
         ItemStack item = e.getCurrentItem();
         if (item == null || item.getType() == Material.AIR) return;
 
-        // 🔽 РОУТИНГ ПО МЕНЮ
-        if (title.equalsIgnoreCase("КУПИТЬ ПРАЙМЫ")) {
-            handleBuyMenuClick(player, item);
-            return;
-        }
-
-        if (title.equalsIgnoreCase("ПРОДАТЬ ПРАЙМЫ")) {
-            handleSellMenuClick(player, item);
-            return;
-        }
-
-        if (title.equalsIgnoreCase("БИРЖА ПРАЙМОВ")) {
-            handleMainMenuClick(player, item);
-            return;
-        }
-
-        if (title.equalsIgnoreCase("МОИ ЗАЯВКИ")) {
-            handleMyOrdersClick(player, item);
-        }
+        if (title.contains("КУПИТЬ")) handleBuyMenuClick(player, item);
+        else if (title.contains("ПРОДАТЬ")) handleSellMenuClick(player, item);
+        else if (title.contains("БИРЖА")) handleMainMenuClick(player, item);
+        else if (title.contains("МОИ ЗАЯВКИ")) handleMyOrdersClick(player, item);
+        else if (title.contains("СДЕЛКИ")) handlePartialTransactionClick(player, item);
     }
-
 
     private void handleMainMenuClick(Player player, ItemStack item) {
-        if (item.getType() == Material.BARRIER) {
-            player.closeInventory();
-            player.playSound(player.getLocation(), Sound.BLOCK_CHEST_CLOSE, 1.0f, 1.0f);
-        } else if (item.getType() == Material.WRITABLE_BOOK && item.hasItemMeta()) {
-            String displayName = item.getItemMeta().getDisplayName();
-
-            // Проверяем, это кнопка "Продать праймы" или заявка на продажу
-            if (displayName.contains("Продать праймы")) {
-                openSellMenu(player);
-                player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 1.0f, 1.0f);
-            } else {
-                // Это клик по заявке на продажу - можно купить
-                handleOrderClick(player, item);
-            }
-        } else if (item.getType() == Material.ENCHANTED_BOOK && item.hasItemMeta()) {
-            String displayName = item.getItemMeta().getDisplayName();
-
-            if (displayName.contains("Купить праймы")) {
-                openPurchaseMenu(player);
-                player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 1.0f, 1.0f);
-            } else {
-                // Это клик по заявке на покупку
-                handleOrderClick(player, item);
-            }
-        } else if (item.getType() == Material.ENDER_CHEST) {
-            openMyOrdersMenu(player);
-            player.playSound(player.getLocation(), Sound.BLOCK_ENDER_CHEST_OPEN, 1.0f, 1.0f);
-        } else if (item.getType() == Material.ENCHANTED_GOLDEN_APPLE) {
-            // Клик по своей заявке - открываем меню "Мои заявки"
-            openMyOrdersMenu(player);
-            player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 1.0f, 1.0f);
-        }
-    }
-
-    private final Map<UUID, Double> selectedBuyPrice = new HashMap<>();
-
-    private double getSelectedBuyPrice(Player player) {
-        return selectedBuyPrice.getOrDefault(player.getUniqueId(), 1.0);
+        if (item.getType() == Material.BARRIER) player.closeInventory();
+        else if (item.getType() == Material.GOLD_BLOCK) openSellMenu(player);
+        else if (item.getType() == Material.DIAMOND_BLOCK) openPurchaseMenu(player);
+        else if (item.getType() == Material.ENDER_CHEST || item.getType() == Material.ENCHANTED_GOLDEN_APPLE) openMyOrdersMenu(player);
+        else handleOrderClick(player, item);
     }
 
     private void handleBuyMenuClick(Player player, ItemStack item) {
-
-        if (item.getType() == Material.ARROW) {
-            openMainMenu(player);
-            player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 1.0f, 1.0f);
-            return;
-        }
-
-        if ((item.getType() == Material.PAPER || item.getType() == Material.BARRIER)
-                && item.hasItemMeta()
-                && item.getItemMeta().hasDisplayName()) {
-
-            String name = ChatColor.stripColor(item.getItemMeta().getDisplayName());
-            String amountStr = name.replaceAll("[^0-9]", "");
-
-            try {
-                int praimsAmount = Integer.parseInt(amountStr);
-
-                if (praimsAmount <= 0) return;
-
-                double pricePerUnit = getSelectedBuyPrice(player); // твоя цена
-
-                createBuyOrder(player, praimsAmount, pricePerUnit);
+        if (item.getType() == Material.ARROW) { openMainMenu(player); return; }
+        if (!item.hasItemMeta() || !item.getItemMeta().hasDisplayName()) return;
+        if (getPlayerOrdersCount(player) >= 1) { player.sendMessage("§cУ вас уже есть заявка!"); return; }
+        try {
+            double amt = parseFormattedNumber(ChatColor.stripColor(item.getItemMeta().getDisplayName()));
+            double total = amt * calculateRate();
+            if (economy.has(player, total)) {
+                economy.withdrawPlayer(player, total);
+                activeOrders.put(UUID.randomUUID(), new Order(player.getUniqueId(), OrderType.BUY, amt, calculateRate(), System.currentTimeMillis()));
+                saveOrders();
+                player.sendMessage("§a✓ Заявка на покупку создана!");
                 openMainMenu(player);
-
-            } catch (NumberFormatException ex) {
-                player.sendMessage("§cОшибка обработки количества!");
-            }
-        }
-    }
-
-    private final List<BuyOrder> buyOrders = new ArrayList<>();
-
-    // Новый метод для обработки покупки заявок
-    private void handleOrderClick(Player player, ItemStack item) {
-        player.sendMessage("§e§lПокупка заявок пока не реализована!");
-        player.sendMessage("§7Эта функция будет добавлена позже");
-        player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_NO, 1.0f, 1.0f);
+            } else player.sendMessage("§cНедостаточно средств!");
+        } catch (Exception ignored) {}
     }
 
     private void handleSellMenuClick(Player player, ItemStack item) {
-        if (item.getType() == Material.ARROW) {
+        if (item.getType() == Material.ARROW) { openMainMenu(player); return; }
+        if (!item.hasItemMeta() || !item.getItemMeta().hasDisplayName()) return;
+        if (getPlayerOrdersCount(player) >= 1) { player.sendMessage("§cУ вас уже есть заявка!"); return; }
+        try {
+            double amt = parseFormattedNumber(ChatColor.stripColor(item.getItemMeta().getDisplayName()));
+            if (takePraims(player, amt)) {
+                activeOrders.put(UUID.randomUUID(), new Order(player.getUniqueId(), OrderType.SELL, amt, calculateRate(), System.currentTimeMillis()));
+                saveOrders();
+                player.sendMessage("§a✓ Заявка на продажу создана!");
+                openMainMenu(player);
+            } else player.sendMessage("§cНедостаточно праймов!");
+        } catch (Exception ignored) {}
+    }
+
+    private void handleOrderClick(Player player, ItemStack item) {
+        if (!item.hasItemMeta()) return;
+        String idStr = item.getItemMeta().getPersistentDataContainer().get(orderKey, PersistentDataType.STRING);
+        if (idStr == null) return;
+        UUID id = UUID.fromString(idStr);
+        Order o = activeOrders.get(id);
+        if (o == null) return;
+        if (o.owner.equals(player.getUniqueId())) { openMyOrdersMenu(player); return; }
+        purchaseSessions.put(player.getUniqueId(), new PurchaseSession(id, 1.0));
+        openPartialTransactionMenu(player);
+    }
+
+    private void openPartialTransactionMenu(Player player) {
+        Inventory inv = Bukkit.createInventory(null, 45, "§8Подтверждение сделки");
+        for (int i = 0; i < 45; i++) inv.setItem(i, createItem(Material.GRAY_STAINED_GLASS_PANE, " "));
+        refreshPartialTransactionMenu(player, inv);
+        menuType.put(player.getUniqueId(), "PARTIAL");
+        player.openInventory(inv);
+    }
+
+    private void refreshPartialTransactionMenu(Player player, Inventory inv) {
+        PurchaseSession s = purchaseSessions.get(player.getUniqueId());
+        Order o = activeOrders.get(s.orderId);
+        if (o == null) { player.closeInventory(); return; }
+        inv.setItem(13, createItem(o.type == OrderType.SELL ? Material.GOLD_INGOT : Material.GOLD_NUGGET, "§6§lДетали сделки", "§7Кол-во: §a" + formatNumber(s.amount), "§7Стоимость: §b" + formatNumber(s.amount * o.rate), "", "§eКликните по панелям для изменения"));
+        inv.setItem(19, createItem(Material.LIME_STAINED_GLASS_PANE, "§a§l+1"));
+        inv.setItem(20, createItem(Material.LIME_STAINED_GLASS_PANE, "§a§l+5"));
+        inv.setItem(21, createItem(Material.LIME_STAINED_GLASS_PANE, "§a§l+10"));
+        inv.setItem(22, createItem(Material.LIME_STAINED_GLASS_PANE, "§a§l+100"));
+        inv.setItem(28, createItem(Material.RED_STAINED_GLASS_PANE, "§c§l-1"));
+        inv.setItem(29, createItem(Material.RED_STAINED_GLASS_PANE, "§c§l-5"));
+        inv.setItem(30, createItem(Material.RED_STAINED_GLASS_PANE, "§c§l-10"));
+        inv.setItem(31, createItem(Material.RED_STAINED_GLASS_PANE, "§c§l-100"));
+        inv.setItem(24, createItem(Material.EMERALD_BLOCK, "§a§lПОДТВЕРДИТЬ"));
+        inv.setItem(25, createItem(Material.BARRIER, "§c§lОТМЕНА"));
+    }
+
+    private void handlePartialTransactionClick(Player player, ItemStack item) {
+        PurchaseSession s = purchaseSessions.get(player.getUniqueId());
+        Order o = activeOrders.get(s.orderId);
+        if (o == null) { player.closeInventory(); return; }
+        String n = ChatColor.stripColor(item.getItemMeta().getDisplayName());
+        if (n.startsWith("+")) {
+            s.amount = Math.min(o.amount, s.amount + Double.parseDouble(n.substring(1)));
+            player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 1f, 1.2f);
+        } else if (n.startsWith("-")) {
+            s.amount = Math.max(1, s.amount - Double.parseDouble(n.substring(1)));
+            player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 1f, 0.8f);
+        } else if (item.getType() == Material.BARRIER) {
             openMainMenu(player);
-            player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 1.0f, 1.0f);
-            return;
-        }
-
-        // ИСПРАВЛЕНО: принимаем и WRITABLE_BOOK и BARRIER
-        if ((item.getType() == Material.WRITABLE_BOOK || item.getType() == Material.BARRIER) && item.hasItemMeta()) {
-            String name = ChatColor.stripColor(item.getItemMeta().getDisplayName());
-            String amountStr = name.replaceAll("[^0-9.]", "");
-
-            try {
-                double praimsAmount = parseFormattedNumber(amountStr);
-                if (praimsAmount > 0) {
-                    createSellOrder(player, praimsAmount);
-                    openMainMenu(player);
-                }
-            } catch (Exception ex) {
-                player.sendMessage("§cОшибка обработки суммы!");
+        } else if (item.getType() == Material.EMERALD_BLOCK) {
+            double cost = s.amount * o.rate;
+            if (o.type == OrderType.SELL) {
+                if (economy.has(player, cost)) {
+                    economy.withdrawPlayer(player, cost);
+                    givePraims(player, s.amount);
+                    economy.depositPlayer(Bukkit.getOfflinePlayer(o.owner), cost);
+                    player.sendMessage("§a✓ Куплено §e" + formatNumber(s.amount) + " §aпраймов!");
+                } else { player.sendMessage("§cНедостаточно средств!"); return; }
+            } else {
+                if (takePraims(player, s.amount)) {
+                    economy.depositPlayer(player, cost);
+                    givePraimsToOffline(Bukkit.getOfflinePlayer(o.owner), s.amount);
+                    player.sendMessage("§a✓ Продано §e" + formatNumber(s.amount) + " §aпраймов!");
+                } else { player.sendMessage("§cНедостаточно праймов!"); return; }
             }
+            o.amount -= s.amount;
+            if (o.amount < 0.01) activeOrders.remove(s.orderId);
+            saveOrders();
+            player.playSound(player.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1f, 1f);
+            openMainMenu(player);
         }
+        refreshPartialTransactionMenu(player, player.getOpenInventory().getTopInventory());
     }
 
-    private final Map<UUID, Long> orderCooldown = new HashMap<>();
-
-    private boolean canCreateOrder(Player player) {
-        long now = System.currentTimeMillis();
-        long cooldown = 3000; // 3 секунды
-
-        if (orderCooldown.containsKey(player.getUniqueId())) {
-            long last = orderCooldown.get(player.getUniqueId());
-            if (now - last < cooldown) {
-                long left = (cooldown - (now - last)) / 1000;
-                player.sendMessage("§cПодожди §e" + left + "§c сек. перед созданием нового заказа");
-                return false;
-            }
-        }
-
-        orderCooldown.put(player.getUniqueId(), now);
-        return true;
+    private void givePraimsToOffline(OfflinePlayer p, double amt) {
+        getConfig().set("praims." + p.getUniqueId(), getConfig().getDouble("praims." + p.getUniqueId(), 0.0) + amt);
+        saveConfig();
     }
-
 
     private void handleMyOrdersClick(Player player, ItemStack item) {
-        if (item.getType() == Material.ARROW) {
-            openMainMenu(player);
-            player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 1.0f, 1.0f);
-            return;
-        }
-
-        if (item.getType() == Material.WRITABLE_BOOK || item.getType() == Material.ENCHANTED_BOOK) {
-            cancelPlayerOrder(player);
-            openMainMenu(player);
-        }
-    }
-
-    @EventHandler
-    public void onInventoryClose(InventoryCloseEvent e) {
-        menuType.remove(e.getPlayer().getUniqueId());
-    }
-
-    private ItemStack createBuyAmountItem(double praims, double rate, double balance) {
-        double moneyNeeded = praims * rate;
-        boolean canAfford = balance >= moneyNeeded;
-
-        List<String> lore = new ArrayList<>();
-        lore.add("§7Купить §a" + formatNumber(praims) + " праймов");
-        lore.add("§7Стоимость: §b" + formatNumber(moneyNeeded) + " монеток");
-        lore.add("");
-        lore.add("§7Ваш баланс: " + (canAfford ? "§a" : "§c") + formatNumber(balance) + " монеток");
-        lore.add("");
-
-        if (canAfford) {
-            lore.add("§a§l✓ Нажмите для создания заявки");
-        } else {
-            lore.add("§c§l✗ Недостаточно средств!");
-        }
-
-        ItemStack item = new ItemStack(canAfford ? Material.PAPER : Material.BARRIER);
-        ItemMeta meta = item.getItemMeta();
-        meta.setDisplayName((canAfford ? "§e" : "§c") + formatNumber(praims));
-        meta.setLore(lore);
-        item.setItemMeta(meta);
-
-        return item;
-    }
-
-    private ItemStack createSellAmountItem(double praims, double rate, double balance) {
-        double moneyToReceive = praims * rate;
-        boolean canAfford = balance >= praims;
-
-        List<String> lore = new ArrayList<>();
-        lore.add("§7Продать §a" + formatNumber(praims) + " праймов");
-        lore.add("§7Получите: §b" + formatNumber(moneyToReceive) + " монеток");
-        lore.add("");
-        lore.add("§7Ваш баланс: " + (canAfford ? "§a" : "§c") + formatNumber(balance) + " праймов");
-        lore.add("");
-
-        if (canAfford) {
-            lore.add("§a§l✓ Нажмите для создания заявки");
-        } else {
-            lore.add("§c§l✗ Недостаточно средств!");
-        }
-
-        ItemStack item = new ItemStack(canAfford ? Material.WRITABLE_BOOK : Material.BARRIER);
-        ItemMeta meta = item.getItemMeta();
-        meta.setDisplayName((canAfford ? "§e" : "§c") + formatNumber(praims));
-        meta.setLore(lore);
-        item.setItemMeta(meta);
-
-        return item;
-    }
-
-    private ItemStack createItem(Material material, String name, String... lore) {
-        ItemStack item = new ItemStack(material);
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            meta.setDisplayName(name);
-            if (lore.length > 0) {
-                meta.setLore(Arrays.asList(lore));
+        if (item.getType() == Material.ARROW) openMainMenu(player);
+        else if (item.hasItemMeta() && item.getItemMeta().getLore() != null) {
+            UUID id = activeOrders.entrySet().stream().filter(e -> e.getValue().owner.equals(player.getUniqueId())).map(Map.Entry::getKey).findFirst().orElse(null);
+            if (id != null) {
+                Order o = activeOrders.remove(id);
+                if (o.type == OrderType.SELL) givePraims(player, o.amount);
+                else economy.depositPlayer(player, o.amount * o.rate);
+                saveOrders();
+                player.sendMessage("§a✓ Заявка отменена!");
+                openMainMenu(player);
             }
-            item.setItemMeta(meta);
         }
-        return item;
     }
 
-    private void createSellOrder(Player player, double praimsAmount) {
-        if (hasActiveOrder(player)) {
-            player.sendMessage("§c✗ У вас уже есть активная заявка! Отмените её сначала.");
-            player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_NO, 1.0f, 1.0f);
-            return;
-        }
+    @EventHandler public void onInventoryClose(InventoryCloseEvent e) { menuType.remove(e.getPlayer().getUniqueId()); }
 
-        double balance = getPraims(player);
-        if (balance < praimsAmount) {
-            player.sendMessage("§c✗ Недостаточно праймов! Нужно: §e" + formatNumber(praimsAmount) + "§c, есть: §e" + formatNumber(balance));
-            player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_NO, 1.0f, 1.0f);
-            return;
-        }
-
-        if (!takePraims(player, praimsAmount)) {
-            player.sendMessage("§c✗ Ошибка списания средств!");
-            return;
-        }
-
-        double rate = calculateRate();
-        // ВАЖНО: для продажи amount = количество праймов
-        Order order = new Order(player.getUniqueId(), OrderType.SELL, praimsAmount, rate, System.currentTimeMillis());
-        UUID orderId = UUID.randomUUID();
-        activeOrders.put(orderId, order);
-        saveOrders();
-
-        double moneyToReceive = praimsAmount * rate;
-        player.sendMessage("");
-        player.sendMessage("§a§l✓ ЗАЯВКА УСПЕШНО СОЗДАНА!");
-        player.sendMessage("§7Продажа: §a" + formatNumber(praimsAmount) + " праймов");
-        player.sendMessage("§7Вы получите: §b" + formatNumber(moneyToReceive) + " монеток");
-        player.sendMessage("§7Курс: §e" + formatNumber(rate) + " монеток §7= §a1 прайм");
-        player.sendMessage("");
-        player.playSound(player.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1.0f, 1.5f);
+    private ItemStack createBuyAmountItem(double p, double r, double b) {
+        boolean can = b >= p * r;
+        return createItem(can ? Material.PAPER : Material.BARRIER, (can ? "§e" : "§c") + formatNumber(p), "§7Стоимость: §b" + formatNumber(p * r), "", (can ? "§aКлик для создания" : "§cНедостаточно средств"));
     }
 
-    private void createBuyOrder(Player player, int amount, double pricePerUnit) {
-
-        if (!canCreateOrder(player)) return;
-
-        double totalPrice = amount * pricePerUnit;
-
-        if (!withdrawMoney(player, totalPrice)) return;
-
-        BuyOrder order = new BuyOrder(
-                UUID.randomUUID(),
-                player.getUniqueId(),
-                amount,
-                pricePerUnit
-        );
-
-        buyOrders.add(order);
-
-        player.sendMessage("§a✔ Заявка на покупку создана");
-        player.sendMessage("§7Количество: §e" + amount);
-        player.sendMessage("§7Цена за 1: §e" + pricePerUnit);
-        player.sendMessage("§7Списано: §e" + totalPrice);
+    private ItemStack createSellAmountItem(double p, double r, double b) {
+        boolean can = b >= p;
+        return createItem(can ? Material.WRITABLE_BOOK : Material.BARRIER, (can ? "§e" : "§c") + formatNumber(p), "§7Получите: §b" + formatNumber(p * r), "", (can ? "§aКлик для создания" : "§cНедостаточно праймов"));
     }
 
+    private ItemStack createItem(Material m, String n, String... l) {
+        ItemStack i = new ItemStack(m);
+        ItemMeta mt = i.getItemMeta();
+        mt.setDisplayName(n);
+        if (l.length > 0) mt.setLore(Arrays.asList(l));
+        i.setItemMeta(mt);
+        return i;
+    }
 
-
-    private boolean withdrawMoney(Player player, double amount) {
-        if (!economy.has(player, amount)) {
-            player.sendMessage("§cНедостаточно средств! Нужно §e" + amount);
-            return false;
-        }
-
-        economy.withdrawPlayer(player, amount);
+    public double getPraims(Player p) { return getConfig().getDouble("praims." + p.getUniqueId(), 0.0); }
+    public boolean takePraims(Player p, double a) {
+        double c = getPraims(p);
+        if (c < a) return false;
+        getConfig().set("praims." + p.getUniqueId(), c - a);
+        saveConfig();
+        return true;
+    }
+    public boolean givePraims(Player p, double a) {
+        getConfig().set("praims." + p.getUniqueId(), getPraims(p) + a);
+        saveConfig();
         return true;
     }
 
-
-    private void cancelPlayerOrder(Player player) {
-        UUID orderToCancel = null;
-        Order order = null;
-
-        for (Map.Entry<UUID, Order> entry : activeOrders.entrySet()) {
-            if (entry.getValue().owner.equals(player.getUniqueId())) {
-                orderToCancel = entry.getKey();
-                order = entry.getValue();
-                break;
-            }
-        }
-
-        if (orderToCancel == null) {
-            player.sendMessage("§c✗ У вас нет активных заявок!");
-            player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_NO, 1.0f, 1.0f);
-            return;
-        }
-
-        activeOrders.remove(orderToCancel);
-
-        if (order.type == OrderType.SELL) {
-            givePraims(player, order.amount);
-            player.sendMessage("§a✓ Заявка отменена! Возвращено: §e" + formatNumber(order.amount) + " праймов");
-        } else {
-            // ИСПРАВЛЕНО: возвращаем монетки через Vault
-            double moneyToReturn = order.amount * order.rate;
-            economy.depositPlayer(player, moneyToReturn);
-            player.sendMessage("§a✓ Заявка отменена! Возвращено: §b" + formatNumber(moneyToReturn) + " монеток");
-        }
-
-        saveOrders();
-        player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 1.0f, 1.0f);
+    private String formatNumber(double n) {
+        if (n >= 1e9) return String.format("%.1fB", n / 1e9);
+        if (n >= 1e6) return String.format("%.1fM", n / 1e6);
+        if (n >= 1e3) return String.format("%.1fK", n / 1e3);
+        return String.format("%.0f", n);
     }
 
-    private void sellToBuyOrder(Player seller, BuyOrder order, int amount) {
+    private double parseFormattedNumber(String s) {
+        s = s.toUpperCase().trim();
+        double m = 1;
+        if (s.endsWith("B")) { m = 1e9; s = s.substring(0, s.length() - 1); }
+        else if (s.endsWith("M")) { m = 1e6; s = s.substring(0, s.length() - 1); }
+        else if (s.endsWith("K")) { m = 1e3; s = s.substring(0, s.length() - 1); }
+        return Double.parseDouble(s) * m;
+    }
 
-        if (amount > order.getAmount()) amount = order.getAmount();
-
-        // ❗ ПРОВЕРКА ПРЕДМЕТОВ
-        if (!hasPrimes(seller, amount)) {
-            seller.sendMessage("§cУ тебя нет нужного количества праймов");
-            return;
+    private enum OrderType { SELL, BUY }
+    private static class Order {
+        UUID owner; OrderType type; double amount; double rate; long timestamp;
+        Order(UUID o, OrderType t, double a, double r, long ts) {
+            this.owner = o; this.type = t; this.amount = a; this.rate = r; this.timestamp = ts;
         }
-
-        double totalPrice = amount * order.getPrice();
-
-        // ❗ УДАЛЯЕМ ПРЕДМЕТЫ
-        removePrimes(seller, amount);
-
-        // ❗ ВЫДАЁМ ДЕНЬГИ
-        economy.depositPlayer(seller, totalPrice);
-
-        // ❗ ОБНОВЛЯЕМ ЗАЯВКУ
-        order.setAmount(order.getAmount() - amount);
-        if (order.getAmount() <= 0) {
-            buyOrders.remove(order);
-        }
-
-        seller.sendMessage("§a✔ Ты продал §e" + amount + " §aпраймов");
-        seller.sendMessage("§7Получено: §e" + totalPrice);
-    }
-
-    private boolean hasPrimes(Player player, int amount) {
-        int count = 0;
-        for (ItemStack item : player.getInventory().getContents()) {
-            if (item != null && item.getType() == Material.ENCHANTED_BOOK) {
-                count += item.getAmount();
-            }
-        }
-        return count >= amount;
-    }
-
-    private void removePrimes(Player player, int amount) {
-        for (ItemStack item : player.getInventory().getContents()) {
-            if (item == null || item.getType() != Material.ENCHANTED_BOOK) continue;
-
-            int take = Math.min(item.getAmount(), amount);
-            item.setAmount(item.getAmount() - take);
-            amount -= take;
-
-            if (amount <= 0) break;
-        }
-    }
-
-
-    private boolean hasActiveOrder(Player player) {
-        return activeOrders.values().stream()
-                .anyMatch(order -> order.owner.equals(player.getUniqueId()));
-    }
-
-    private int getPlayerOrdersCount(Player player) {
-        return (int) activeOrders.values().stream()
-                .filter(order -> order.owner.equals(player.getUniqueId()))
-                .count();
-    }
-
-    private int getOrdersByType(OrderType type) {
-        return (int) activeOrders.values().stream()
-                .filter(order -> order.type == type)
-                .count();
     }
 
     private double calculateRate() {
-        int sellOrders = getOrdersByType(OrderType.SELL);
-        int buyOrders = getOrdersByType(OrderType.BUY);
-
-        double baseRate = getConfig().getDouble("base-rate", 400000.0);
-        double volatility = getConfig().getDouble("volatility", 0.05);
-        double minRate = getConfig().getDouble("min-rate", 100000.0);
-
-        int difference = buyOrders - sellOrders;
-        double adjustment = difference * volatility * baseRate;
-
-        return Math.max(baseRate + adjustment, minRate);
+        int s = (int)activeOrders.values().stream().filter(o -> o.type == OrderType.SELL).count();
+        int b = (int)activeOrders.values().stream().filter(o -> o.type == OrderType.BUY).count();
+        double base = getConfig().getDouble("base-rate", 400000.0);
+        double vol = getConfig().getDouble("volatility", 0.05);
+        return Math.max(base + (b - s) * vol * base, getConfig().getDouble("min-rate", 100000.0));
     }
-
-    // Работа с праймами через конфиг
-    public double getPraims(Player player) {
-        return getConfig().getDouble("praims." + player.getUniqueId(), 0.0);
-    }
-
-    public boolean takePraims(Player player, double amount) {
-        double current = getPraims(player);
-        if (current < amount) return false;
-        getConfig().set("praims." + player.getUniqueId(), current - amount);
-        saveConfig();
-        return true;
-    }
-
-    public boolean givePraims(Player player, double amount) {
-        double current = getPraims(player);
-        getConfig().set("praims." + player.getUniqueId(), current + amount);
-        saveConfig();
-        return true;
-    }
-
-    // Работа с коинами через конфиг (можно заменить на другую систему)
-    private double getCoins(Player player) {
-        return getConfig().getDouble("coins." + player.getUniqueId(), 0.0);
-    }
-
-    private boolean takeCoins(Player player, double amount) {
-        double current = getCoins(player);
-        if (current < amount) return false;
-        getConfig().set("coins." + player.getUniqueId(), current - amount);
-        saveConfig();
-        return true;
-    }
-
-    private boolean giveCoins(Player player, double amount) {
-        double current = getCoins(player);
-        getConfig().set("coins." + player.getUniqueId(), current + amount);
-        saveConfig();
-        return true;
-    }
-
-    private String formatNumber(double number) {
-        if (number >= 1000000000) {
-            return String.format("%.1fB", number / 1000000000);
-        } else if (number >= 1000000) {
-            return String.format("%.1fM", number / 1000000);
-        } else if (number >= 1000) {
-            return String.format("%.1fK", number / 1000);
-        } else {
-            return String.format("%.0f", number);
-        }
-    }
-
-    private double parseFormattedNumber(String str) {
-        str = str.toUpperCase().trim();
-        double multiplier = 1;
-
-        if (str.endsWith("B")) {
-            multiplier = 1000000000;
-            str = str.substring(0, str.length() - 1);
-        } else if (str.endsWith("M")) {
-            multiplier = 1000000;
-            str = str.substring(0, str.length() - 1);
-        } else if (str.endsWith("K")) {
-            multiplier = 1000;
-            str = str.substring(0, str.length() - 1);
-        }
-
-        return Double.parseDouble(str) * multiplier;
-    }
-
-    private enum OrderType {
-        SELL, BUY
-    }
-
-    private static class Order {
-        UUID owner;
-        OrderType type;
-        double amount;
-        double rate;
-        long timestamp;
-
-        Order(UUID owner, OrderType type, double amount, double rate, long timestamp) {
-            this.owner = owner;
-            this.type = type;
-            this.amount = amount;
-            this.rate = rate;
-            this.timestamp = timestamp;
-        }
+    
+    private int getPlayerOrdersCount(Player p) {
+        return (int)activeOrders.values().stream().filter(o -> o.owner.equals(p.getUniqueId())).count();
     }
 }
